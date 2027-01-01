@@ -24,7 +24,7 @@ ASP.NET Core 10.0 MVC · Clean Architecture · PostgreSQL · GCP Cloud Run (afri
 | Runtime | .NET 10.0 (preview) |
 | Framework | ASP.NET Core MVC |
 | ORM | EF Core 10.0 + Npgsql |
-| DB | PostgreSQL 16 (Cloud SQL) |
+| DB | Neon Postgres, scale to zero (PostgreSQL 16 locally) |
 | Auth | Google OAuth 2.0 + Cookie |
 | Data Protection | EF Core key-ring persistence |
 | Frontend | Razor + Bootstrap 5 + Chart.js |
@@ -100,7 +100,51 @@ gcloud logging read \
   --project=pawacloud-assessment --limit=50 --format='value(timestamp,textPayload)'
 ```
 
-Secrets are loaded from GCP Secret Manager at container start via `--update-secrets`. The Cloud SQL instance (`pawacloud-assessment:africa-south1:pawacloud-db`) is accessed via Unix socket using the `--add-cloudsql-instances` flag.
+Secrets are loaded from GCP Secret Manager at container start via `--update-secrets`.
+
+### Database (Neon)
+
+Production uses Neon Postgres. `ConnectionStrings__DefaultConnection` comes from the
+`paygohub-database-url` secret and may be a `postgresql://` URL or an Npgsql keyword string.
+Use the direct (not `-pooler`) endpoint, because the app applies migrations at startup.
+A new database is migrated and seeded with demo data on first start.
+
+One-time setup, before the deploy command above:
+
+```bash
+NEON_ID=$(neonctl projects create --name paygohub --region-id aws-eu-central-1 --cu 0.25 --output json | jq -r .project.id)
+CONN=$(neonctl connection-string --project-id "$NEON_ID") && printf '%s' "$CONN" |
+  gcloud secrets create paygohub-database-url --replication-policy=automatic --data-file=- --project=pawacloud-assessment
+unset CONN
+gcloud secrets add-iam-policy-binding paygohub-database-url --project=pawacloud-assessment \
+  --member=serviceAccount:904401126919-compute@developer.gserviceaccount.com \
+  --role=roles/secretmanager.secretAccessor
+# Drop the old plain-text connection string and the deleted Cloud SQL attachment
+gcloud run services update paygohub --region=africa-south1 --project=pawacloud-assessment \
+  --remove-env-vars=ConnectionStrings__DefaultConnection --clear-cloudsql-instances
+```
+
+Then add `--update-secrets=ConnectionStrings__DefaultConnection=paygohub-database-url:latest`
+to the first `gcloud run deploy`.
+
+### Health checks
+
+| Path | Meaning |
+|---|---|
+| `/health` | 200 only if the database is reachable and fully migrated, otherwise 503 |
+| `/health/live` | 200 if the process is up; does not touch the database |
+
+Point uptime monitors and any Cloud Run liveness probe at `/health/live`. Frequent calls to
+`/health` stop Neon from scaling to zero.
+
+### API keys
+
+The demo API keys in `DbSeeder.cs` are public, so they are seeded only in Development or when
+`Seed__DemoApiClients=true` (set by `docker-compose.yml`). In production, `/api` requests are
+rejected until you add a client with a private key to `api_clients`.
+
+Only `/api` is behind the API key check. `/m2m`, `/send_short_message`, `/sms` and `/dlr` accept
+anonymous requests.
 
 ## CI/CD
 

@@ -37,7 +37,11 @@ if (File.Exists(envPath))
 
 // Add DbContext
 builder.Services.AddDbContext<PayGoHubDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseNpgsql(
+        PostgresConnectionString.Normalize(builder.Configuration.GetConnectionString("DefaultConnection")),
+        // Neon suspends when idle, so the first query after a pause can hit a dead pooled connection.
+        // The limits keep startup inside Cloud Run's probe window when the database is down.
+        npgsql => npgsql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(5), null)));
 
 // Add Google OAuth Authentication
 var googleClientId = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID")
@@ -181,7 +185,10 @@ using (var scope = app.Services.CreateScope())
     // Always try to seed data
     try
     {
-        await DbSeeder.SeedAsync(context);
+        // The demo API keys are written in this public repository, so they are opt-in outside Development.
+        var seedDemoApiClients = app.Environment.IsDevelopment()
+            || app.Configuration.GetValue<bool>("Seed:DemoApiClients");
+        await DbSeeder.SeedAsync(context, seedDemoApiClients);
         logger.LogInformation("Database seeding completed.");
     }
     catch (Exception ex)
@@ -225,8 +232,32 @@ app.UseAuthorization();
 
 app.MapStaticAssets();
 
-// Health check endpoint
-app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
+// Readiness: fails when the database is unreachable or its schema is behind.
+// Keep uptime monitors and Cloud Run liveness probes off this path, or Neon never scales to zero.
+app.MapGet("/health", async (PayGoHubDbContext db, ILogger<Program> logger, CancellationToken cancellationToken) =>
+{
+    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    timeout.CancelAfter(TimeSpan.FromSeconds(10));
+    try
+    {
+        var pending = (await db.Database.GetPendingMigrationsAsync(timeout.Token)).ToList();
+        if (pending.Count == 0)
+        {
+            return Results.Ok(new { status = "healthy" });
+        }
+
+        logger.LogError("Health check failed: {Count} pending migrations", pending.Count);
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "Health check failed: database unreachable");
+    }
+
+    return Results.Json(new { status = "unhealthy" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+});
+
+// Liveness: the process is up. Does not touch the database.
+app.MapGet("/health/live", () => Results.Ok(new { status = "alive" }));
 
 // Map API controllers
 app.MapControllers();
@@ -244,3 +275,6 @@ app.MapControllerRoute(
     .WithStaticAssets();
 
 app.Run();
+
+// Exposes the entry point to WebApplicationFactory in tests.
+public partial class Program { }

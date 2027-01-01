@@ -32,6 +32,8 @@ services:
         condition: service_healthy
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
+      # Local stack only: seeds the demo API keys listed in DbSeeder.cs
+      - Seed__DemoApiClients=true
       - ConnectionStrings__DefaultConnection=Host=db;Database=paygohub;Username=paygohub;Password=${DB_PASSWORD:-paygohub123}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]

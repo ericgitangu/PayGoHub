@@ -6,7 +6,7 @@ namespace PayGoHub.Infrastructure.Seed;
 
 public static class DbSeeder
 {
-    public static async Task SeedAsync(PayGoHubDbContext context)
+    public static async Task SeedAsync(PayGoHubDbContext context, bool includeDemoApiClients = false)
     {
         // Seed providers first (always needed)
         if (!context.Providers.Any())
@@ -102,8 +102,8 @@ public static class DbSeeder
             await context.SaveChangesAsync();
         }
 
-        // Seed API clients if none exist
-        if (!context.ApiClients.Any())
+        // Seed demo API clients if asked to and none exist
+        if (includeDemoApiClients && !context.ApiClients.Any())
         {
             var apiClients = GetApiClients();
             await context.ApiClients.AddRangeAsync(apiClients);
