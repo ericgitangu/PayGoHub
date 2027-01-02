@@ -222,8 +222,8 @@ app.UseRouting();
 // Add authentication middleware
 app.UseAuthentication();
 
-// API key authentication for /api routes
-app.UseWhen(context => context.Request.Path.StartsWithSegments("/api"), appBuilder =>
+// API key authentication for the machine-facing routes
+app.UseWhen(context => ApiKeyAuthenticationMiddleware.RequiresApiKey(context.Request.Path), appBuilder =>
 {
     appBuilder.UseMiddleware<ApiKeyAuthenticationMiddleware>();
 });

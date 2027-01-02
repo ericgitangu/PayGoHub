@@ -19,10 +19,16 @@ public class ApiKeyAuthenticationMiddleware
         _next = next;
     }
 
+    // The M2M, SMS and delivery-report controllers expose routes outside /api; they need a key too.
+    private static readonly string[] ProtectedPrefixes = ["/api", "/m2m", "/sms", "/dlr", "/send_short_message"];
+
+    public static bool RequiresApiKey(PathString path) =>
+        !path.StartsWithSegments("/api/health") && ProtectedPrefixes.Any(prefix => path.StartsWithSegments(prefix));
+
     public async Task InvokeAsync(HttpContext context, PayGoHubDbContext dbContext)
     {
         // Skip authentication for non-API routes
-        if (!context.Request.Path.StartsWithSegments("/api"))
+        if (!RequiresApiKey(context.Request.Path))
         {
             await _next(context);
             return;
